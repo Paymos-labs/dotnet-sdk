@@ -489,6 +489,9 @@ internal static class Cursor
 
         var options = initial;
         var cursor = readCursor(options);
+        var seenCursors = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrEmpty(cursor))
+            seenCursors.Add(cursor);
         for (var pageNumber = 0; pageNumber < maxPages; pageNumber++)
         {
             var page = await fetch(options, cancellationToken).ConfigureAwait(false);
@@ -496,7 +499,7 @@ internal static class Cursor
                 yield return item;
             if (string.IsNullOrEmpty(page.NextCursor))
                 yield break;
-            if (page.NextCursor == cursor)
+            if (!seenCursors.Add(page.NextCursor))
                 throw new PaymosException("Paymos API returned the same pagination cursor twice.");
             cursor = page.NextCursor;
             options = writeCursor(options, cursor);

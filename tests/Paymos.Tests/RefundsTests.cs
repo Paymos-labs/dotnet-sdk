@@ -310,6 +310,18 @@ internal static class RefundsTests
             await foreach (var _ in client.Refunds.IterateAsync(new(Cursor: "same"))) { }
         });
         handler.Complete(1);
+
+        using var cycleHandler = new RefundHandler();
+        cycleHandler.Enqueue(200, Page([Wire("wdr_1", "inv_1", "full", "k1", "10")], "cur_a"));
+        cycleHandler.Enqueue(200, Page([Wire("wdr_2", "inv_1", "full", "k2", "10")], "cur_b"));
+        cycleHandler.Enqueue(200, Page([Wire("wdr_3", "inv_1", "full", "k3", "10")], "cur_a"));
+        using var cycleHttp = new HttpClient(cycleHandler);
+        using var cycleClient = Client(cycleHttp);
+        await ThrowsAsync<PaymosException>(async () =>
+        {
+            await foreach (var _ in cycleClient.Refunds.IterateAsync(maxPages: 10)) { }
+        });
+        cycleHandler.Complete(3);
     }
 
     private static async Task PageBoundAsync()

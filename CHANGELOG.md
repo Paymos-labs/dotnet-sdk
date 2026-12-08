@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-08
+
+- fix(wave4b1): connect poll recovery, SDK redirect/HTTPS/cursor-cycle guards, release provenance & ops docs (BUG-1180, BUG-1215, BUG-1216, BUG-1226)
+- docs(plugins): add 6-language READMEs (EN/zh-CN/ru/es/de/tr) and YouTube walkthrough previews across all 25 Paymos-labs repos
+
 ## [1.5.2] - 2026-11-23
 
 - fix: close bug batches 11-12 across SDKs, CMS plugins, workers, proxy, backup and admin

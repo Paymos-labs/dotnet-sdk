@@ -1,9 +1,15 @@
 # Paymos .NET SDK
 
+**English** | [简体中文](README.zh-CN.md) | [Русский](README.ru.md) | [Español](README.es.md) | [Deutsch](README.de.md) | [Türkçe](README.tr.md)
+
 Official .NET 8+ client for the Paymos Merchant API, including static per-customer
 wallets and their confirmed-deposit feed. Uses `HttpClient`, supports
 `CancellationToken`, bounded `IAsyncEnumerable` cursor traversal, structured
 errors, safe retries, HMAC signing, and raw-body webhook verification.
+
+[![Watch: Paymos API Quickstart in 10 Minutes — Sandbox to Signed Webhooks](https://i.ytimg.com/vi/aHQfHszuRBo/maxresdefault.jpg)](https://www.youtube.com/watch?v=aHQfHszuRBo)
+
+> **Video walkthrough (1:22, subtitles in 6 languages):** [Watch on YouTube](https://www.youtube.com/watch?v=aHQfHszuRBo)
 
 ```bash
 dotnet add package Paymos
