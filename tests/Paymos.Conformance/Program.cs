@@ -315,6 +315,11 @@ if (await RefundsTests.RunAsync(vectors.GetProperty("refunds")) != 0)
     Environment.ExitCode = 1;
     return;
 }
+if (await DiscoveryAndPayoutControlsTests.RunAsync(vectors) != 0)
+{
+    Environment.ExitCode = 1;
+    return;
+}
 await InvoiceProductsConformanceAsync(vectors.GetProperty("invoices"));
 Console.WriteLine("Paymos .NET conformance: PASS");
 

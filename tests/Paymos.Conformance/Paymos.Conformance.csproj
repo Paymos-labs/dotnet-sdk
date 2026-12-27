@@ -9,6 +9,7 @@
     <ProjectReference Include="../../src/Paymos/Paymos.csproj" />
     <Compile Include="../Paymos.Tests/RefundsTests.cs" Link="RefundsTests.cs" />
     <Compile Include="../Paymos.Tests/TonWebhookTests.cs" Link="TonWebhookTests.cs" />
+    <Compile Include="../Paymos.Tests/DiscoveryAndPayoutControlsTests.cs" Link="DiscoveryAndPayoutControlsTests.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="../../conformance/contract.json" Link="contract.json" CopyToOutputDirectory="PreserveNewest" />

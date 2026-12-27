@@ -93,6 +93,64 @@ cursors automatically. API failures throw `PaymosApiException` and
 preserve status, problem code, field, response headers, body, error kind, and
 `Retry-After`.
 
+### Discovery and exchange rates
+
+```csharp
+// Public asset and network catalog — GET /v1/catalog (no API key or HMAC headers)
+var catalog = await paymos.Catalog.GetAsync();
+
+// Exchange rates — GET /v1/rates (Payment pk_ or Payout rk_ key)
+var rates = await paymos.Rates.GetAsync(new RatesOptions(
+    Currency: ["USDT", "USDC"],
+    Fiat: ["USD", "EUR"]));
+
+// Project payment methods and PaymentWindowSeconds — GET /v1/projects/{project_id}/payment-methods (pk_ key)
+var methods = await paymos.Projects.PaymentMethodsAsync("prj_...");
+Console.WriteLine($"{methods.PaymentWindowSeconds}s, {methods.Items.Count} methods");
+```
+
+### Withdrawals, fee estimates, and idempotency
+
+Use a Payout key (`rk_test_...` or `rk_live_...`) to inspect available networks, minimums, fees, and warm/cold destination estimates before creating a withdrawal:
+
+```csharp
+var options = await paymos.Withdrawals.OptionsAsync();
+var estimate = await paymos.Withdrawals.EstimateAsync(new EstimateWithdrawalRequest(
+    Currency: "USDT",
+    Network: "TRC20",
+    DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+    Amount: "50.00"));
+Console.WriteLine($"{estimate.Fee} ({estimate.DestinationState}), blockers: {estimate.Blockers.Count}");
+
+try
+{
+    var withdrawal = await paymos.Withdrawals.CreateAsync(new CreateWithdrawalRequest(
+        DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+        Network: "TRC20",
+        Currency: "USDT",
+        Amount: "50.00",
+        ExternalOrderId: "payout_2026_05_01_001",
+        MaxFee: "2.00")); // optional fee ceiling
+}
+catch (PaymosApiException ex) when (ex.StatusCode == 409)
+{
+    if (ex.Code == "withdrawal_fee_exceeded")
+        Console.WriteLine($"{ex.ActualFee} > {ex.MaxFee}");
+    else if (ex.Code == "withdrawal_idempotency_conflict")
+        Console.WriteLine($"{ex.ExistingWithdrawalId}: {string.Join(", ", ex.ConflictingFields)}");
+    throw;
+}
+
+// Withdrawal list items include optional TxHash and ExplorerUrl once broadcast
+var page = await paymos.Withdrawals.ListAsync(new WithdrawalListOptions(
+    Limit: 20,
+    Status: [WithdrawalStatus.Completed]));
+foreach (var item in page.Items)
+    Console.WriteLine($"{item.WithdrawalId} {item.TxHash} {item.ExplorerUrl}");
+```
+
+Passing `MaxFee` rejects a payout with `409 withdrawal_fee_exceeded` (`ex.ActualFee`, `ex.MaxFee`) when the live network fee exceeds your cap. `Withdrawals.CreateAsync` validates parameters strictly on replay: reusing `ExternalOrderId` with identical parameters returns HTTP `200` with `Idempotent-Replayed: true`, while changing parameters throws `PaymosApiException` (`409 withdrawal_idempotency_conflict`) exposing `ex.ExistingWithdrawalId` and `ex.ConflictingFields` (empty list by default on other errors).
+
 A payment channel is one payer's reusable set of deposit addresses. Create it,
 read its rails, then poll the confirmed-deposit feed and persist the cursor:
 

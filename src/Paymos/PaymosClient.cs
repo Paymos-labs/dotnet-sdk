@@ -24,6 +24,9 @@ public sealed class PaymosClient : IDisposable
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
+    public CatalogResource Catalog { get; }
+    public RateResource Rates { get; }
+    public ProjectResource Projects { get; }
     public InvoiceResource Invoices { get; }
     public WithdrawalResource Withdrawals { get; }
     public RefundResource Refunds { get; }
@@ -69,6 +72,9 @@ public sealed class PaymosClient : IDisposable
         _maxRetries = maxRetries;
         _baseDelay = baseDelay ?? TimeSpan.FromMilliseconds(150);
 
+        Catalog = new CatalogResource(this);
+        Rates = new RateResource(this);
+        Projects = new ProjectResource(this);
         Invoices = new InvoiceResource(this);
         Withdrawals = new WithdrawalResource(this);
         Refunds = new RefundResource(this);
@@ -83,20 +89,24 @@ public sealed class PaymosClient : IDisposable
         string path,
         object? payload = null,
         string query = "",
+        bool authenticated = true,
         CancellationToken cancellationToken = default)
     {
         var body = payload is null ? "" : JsonSerializer.Serialize(payload, Json);
         for (var attempt = 0; attempt <= _maxRetries; attempt++)
         {
-            var timestamp = _time.GetUtcNow().ToUnixTimeSeconds()
-                .ToString(global::System.Globalization.CultureInfo.InvariantCulture);
             using var request = new HttpRequestMessage(new HttpMethod(method), new Uri(_baseUri, path + query));
             if (body.Length > 0)
                 request.Content = new StringContent(body, Encoding.UTF8, "application/json");
-            request.Headers.TryAddWithoutValidation(
-                "Authorization",
-                RequestSigner.AuthorizationHeader(_apiKey, _apiSecret, timestamp, method, path, query, body));
-            request.Headers.TryAddWithoutValidation("X-Request-Timestamp", timestamp);
+            if (authenticated)
+            {
+                var timestamp = _time.GetUtcNow().ToUnixTimeSeconds()
+                    .ToString(global::System.Globalization.CultureInfo.InvariantCulture);
+                request.Headers.TryAddWithoutValidation(
+                    "Authorization",
+                    RequestSigner.AuthorizationHeader(_apiKey, _apiSecret, timestamp, method, path, query, body));
+                request.Headers.TryAddWithoutValidation("X-Request-Timestamp", timestamp);
+            }
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
             request.Headers.UserAgent.ParseAdd($"paymos-dotnet/{SdkVersion.Value}");
 
@@ -260,6 +270,24 @@ public sealed class InvoiceResource(PaymosClient client)
 
 public sealed class WithdrawalResource(PaymosClient client)
 {
+    public Task<WithdrawalOptions> OptionsAsync(CancellationToken cancellationToken = default) =>
+        client.SendAsync<WithdrawalOptions>("GET", "/v1/withdrawals/options", cancellationToken: cancellationToken);
+
+    public Task<WithdrawalEstimate> EstimateAsync(
+        EstimateWithdrawalRequest payload,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        ArgumentException.ThrowIfNullOrWhiteSpace(payload.Currency);
+        ArgumentException.ThrowIfNullOrWhiteSpace(payload.Network);
+        if (payload.DestinationAddress is not null)
+            ArgumentException.ThrowIfNullOrWhiteSpace(payload.DestinationAddress);
+        if (payload.Amount is not null)
+            ArgumentException.ThrowIfNullOrWhiteSpace(payload.Amount);
+        return client.SendAsync<WithdrawalEstimate>(
+            "POST", "/v1/withdrawals/estimate", payload, cancellationToken: cancellationToken);
+    }
+
     public Task<Withdrawal> CreateAsync(
         CreateWithdrawalRequest payload,
         CancellationToken cancellationToken = default) =>
@@ -460,6 +488,47 @@ public sealed class PaymentChannelDepositResource(PaymosClient client)
         client.SendAsync<PaymentChannelDepositFeedPage>(
             "GET", "/v1/payment-channel-deposits", query: RequestSigner.BuildQuery(options),
             cancellationToken: cancellationToken);
+}
+
+public sealed class CatalogResource(PaymosClient client)
+{
+    public Task<Catalog> GetAsync(CancellationToken cancellationToken = default) =>
+        client.SendAsync<Catalog>(
+            "GET",
+            "/v1/catalog",
+            cancellationToken: cancellationToken,
+            authenticated: false);
+}
+
+public sealed class RateResource(PaymosClient client)
+{
+    public Task<Rates> GetAsync(
+        RatesOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var query = options is null
+            ? ""
+            : RequestSigner.BuildQuery(new Dictionary<string, object?>
+            {
+                ["currency"] = options.Currency,
+                ["fiat"] = options.Fiat
+            });
+        return client.SendAsync<Rates>("GET", "/v1/rates", query: query, cancellationToken: cancellationToken);
+    }
+}
+
+public sealed class ProjectResource(PaymosClient client)
+{
+    public Task<ProjectPaymentMethods> PaymentMethodsAsync(
+        string projectId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        return client.SendAsync<ProjectPaymentMethods>(
+            "GET",
+            $"/v1/projects/{RequestSigner.EncodePathSegment(projectId)}/payment-methods",
+            cancellationToken: cancellationToken);
+    }
 }
 
 public sealed class BalanceResource(PaymosClient client)

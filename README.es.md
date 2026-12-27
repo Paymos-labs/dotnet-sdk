@@ -86,6 +86,64 @@ foreach (var item in cartInvoice.Order.Products ?? [])
 
 Cada operación devuelve `record` fuertemente tipados. `ListAsync` devuelve una página `Page<T>`; `IterateAsync` expone un `IAsyncEnumerable<T>` acotado que sigue los cursores automáticamente. Los fallos de la API lanzan `PaymosApiException` y conservan el código de estado, el código de error del problema, el campo, las cabeceras de respuesta, el cuerpo, el tipo de error y `Retry-After`.
 
+### Catálogo, tipos de cambio y métodos de pago
+
+```csharp
+// Catálogo público de activos y redes — GET /v1/catalog (sin clave API ni cabeceras HMAC)
+var catalog = await paymos.Catalog.GetAsync();
+
+// Tipos de cambio — GET /v1/rates (clave Payment pk_ o Payout rk_)
+var rates = await paymos.Rates.GetAsync(new RatesOptions(
+    Currency: ["USDT", "USDC"],
+    Fiat: ["USD", "EUR"]));
+
+// Métodos de pago del proyecto y PaymentWindowSeconds — GET /v1/projects/{project_id}/payment-methods (clave pk_)
+var methods = await paymos.Projects.PaymentMethodsAsync("prj_...");
+Console.WriteLine($"{methods.PaymentWindowSeconds}s, {methods.Items.Count} methods");
+```
+
+### Retiros, estimación de comisión e idempotencia
+
+Usa una clave Payout (`rk_test_...` o `rk_live_...`) para consultar redes disponibles, mínimos, comisiones y la estimación `warm`/`cold` antes de crear un retiro:
+
+```csharp
+var options = await paymos.Withdrawals.OptionsAsync();
+var estimate = await paymos.Withdrawals.EstimateAsync(new EstimateWithdrawalRequest(
+    Currency: "USDT",
+    Network: "TRC20",
+    DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+    Amount: "50.00"));
+Console.WriteLine($"{estimate.Fee} ({estimate.DestinationState}), blockers: {estimate.Blockers.Count}");
+
+try
+{
+    var withdrawal = await paymos.Withdrawals.CreateAsync(new CreateWithdrawalRequest(
+        DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+        Network: "TRC20",
+        Currency: "USDT",
+        Amount: "50.00",
+        ExternalOrderId: "payout_2026_05_01_001",
+        MaxFee: "2.00")); // límite máximo de comisión opcional
+}
+catch (PaymosApiException ex) when (ex.StatusCode == 409)
+{
+    if (ex.Code == "withdrawal_fee_exceeded")
+        Console.WriteLine($"{ex.ActualFee} > {ex.MaxFee}");
+    else if (ex.Code == "withdrawal_idempotency_conflict")
+        Console.WriteLine($"{ex.ExistingWithdrawalId}: {string.Join(", ", ex.ConflictingFields)}");
+    throw;
+}
+
+// Los elementos de Withdrawals.ListAsync incluyen TxHash y ExplorerUrl opcionales al difundirse
+var page = await paymos.Withdrawals.ListAsync(new WithdrawalListOptions(
+    Limit: 20,
+    Status: [WithdrawalStatus.Completed]));
+foreach (var item in page.Items)
+    Console.WriteLine($"{item.WithdrawalId} {item.TxHash} {item.ExplorerUrl}");
+```
+
+Pasar `MaxFee` rechaza el retiro con `409 withdrawal_fee_exceeded` (`ex.ActualFee`, `ex.MaxFee`) si la comisión real supera ese tope. `Withdrawals.CreateAsync` valida estrictamente los parámetros al reintentar: repetir el mismo `ExternalOrderId` con parámetros idénticos devuelve HTTP `200` con `Idempotent-Replayed: true`, mientras que cambiar parámetros lanza `PaymosApiException` (`409 withdrawal_idempotency_conflict`) con `ex.ExistingWithdrawalId` y `ex.ConflictingFields` (lista vacía por defecto en otros errores).
+
 Un canal de pago es el conjunto reutilizable de direcciones de depósito de un pagador. Créalo, lee sus redes y luego consulta periódicamente el flujo de depósitos confirmados guardando el cursor:
 
 ```csharp

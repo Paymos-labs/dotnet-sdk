@@ -164,7 +164,9 @@ public sealed record CreateWithdrawalRequest(
     string Network,
     string Currency,
     string Amount,
-    string ExternalOrderId);
+    string ExternalOrderId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? MaxFee = null);
 
 public sealed record WithdrawalListOptions(
     int? Limit = null,
@@ -397,6 +399,126 @@ public sealed record ServerTime
 {
     [JsonPropertyName("server_time")]
     public required long ServerTimeSeconds { get; init; }
+}
+
+public sealed record Catalog
+{
+    public required string MinInvoiceUsd { get; init; }
+    public required string MaxInvoiceUsd { get; init; }
+    public required IReadOnlyList<string> FiatCurrencies { get; init; }
+    public required IReadOnlyList<CatalogItem> Items { get; init; }
+}
+
+public sealed record CatalogItem
+{
+    public required string Currency { get; init; }
+    public required string Network { get; init; }
+    public required long ChainId { get; init; }
+    public required int TokenDecimals { get; init; }
+    public required int WithdrawalAmountPrecision { get; init; }
+    public string? ContractAddress { get; init; }
+    public required string DepositStatus { get; init; }
+    public required string WithdrawalStatus { get; init; }
+    public string? MinDeposit { get; init; }
+    public string? MinWithdrawal { get; init; }
+}
+
+public sealed record RatesOptions(
+    IReadOnlyList<string>? Currency = null,
+    IReadOnlyList<string>? Fiat = null);
+
+public sealed record Rates
+{
+    public required IReadOnlyList<RateItem> Items { get; init; }
+}
+
+public sealed record RateItem
+{
+    public required string Currency { get; init; }
+    public required string Fiat { get; init; }
+    public required string Rate { get; init; }
+    public required long AsOf { get; init; }
+}
+
+public sealed record ProjectPaymentMethods
+{
+    public required string ProjectId { get; init; }
+    public required bool IsTest { get; init; }
+    public required string MinInvoiceUsd { get; init; }
+    public required string MaxInvoiceUsd { get; init; }
+    public string? MaxDepositUsd { get; init; }
+    public required byte CustomerFeePercent { get; init; }
+    public required int PaymentWindowSeconds { get; init; }
+    public required IReadOnlyList<string> FiatCurrencies { get; init; }
+    public required IReadOnlyList<ProjectPaymentMethodItem> Items { get; init; }
+}
+
+public sealed record ProjectPaymentMethodItem
+{
+    public required string Currency { get; init; }
+    public required string Network { get; init; }
+    public required long ChainId { get; init; }
+    public required int TokenDecimals { get; init; }
+    public string? ContractAddress { get; init; }
+    public required string Status { get; init; }
+    public string? MinDeposit { get; init; }
+}
+
+public sealed record WithdrawalOptions
+{
+    public required bool IsTest { get; init; }
+    public required IReadOnlyList<WithdrawalOptionItem> Items { get; init; }
+    public required WithdrawalLimits Limits { get; init; }
+}
+
+public sealed record WithdrawalOptionItem
+{
+    public required string Currency { get; init; }
+    public required string Network { get; init; }
+    public required long ChainId { get; init; }
+    public required int TokenDecimals { get; init; }
+    public required int WithdrawalAmountPrecision { get; init; }
+    public required string Status { get; init; }
+    public string? MinAmount { get; init; }
+    public string? Fee { get; init; }
+    public string? ColdDestinationFee { get; init; }
+}
+
+public sealed record WithdrawalLimits
+{
+    public string? MaxAmountUsd { get; init; }
+    public int? MaxActive { get; init; }
+    public int? FreeSlots { get; init; }
+    public required bool WhitelistRequired { get; init; }
+}
+
+public sealed record EstimateWithdrawalRequest(
+    string Currency,
+    string Network,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? DestinationAddress = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? Amount = null);
+
+public sealed record WithdrawalEstimate
+{
+    public required string Currency { get; init; }
+    public required string Network { get; init; }
+    public required int TokenDecimals { get; init; }
+    public required int WithdrawalAmountPrecision { get; init; }
+    public required string MinAmount { get; init; }
+    public required string Fee { get; init; }
+    public string? ColdDestinationFee { get; init; }
+    public required string DestinationState { get; init; }
+    public required bool PricedBlind { get; init; }
+    public required bool Binding { get; init; }
+    public required long EstimatedAt { get; init; }
+    public string? Amount { get; init; }
+    public string? RecipientAmount { get; init; }
+    public string? TotalDebit { get; init; }
+    public required string AvailableBalance { get; init; }
+    public bool? SufficientBalance { get; init; }
+    public required IReadOnlyList<string> Blockers { get; init; }
 }
 
 public sealed record WebhookEvent<TData>

@@ -86,6 +86,64 @@ foreach (var item in cartInvoice.Order.Products ?? [])
 
 所有接口操作均返回强类型 record。`ListAsync` 返回单页 `Page<T>`；`IterateAsync` 提供有界 `IAsyncEnumerable<T>`，自动跟随游标翻页。API 请求失败时抛出 `PaymosApiException`，完整保留状态码、问题错误码、字段名、响应头、响应体、错误分类以及 `Retry-After`。
 
+### 目录查询、汇率与项目支付方式
+
+```csharp
+// 公开资产与网络目录 — GET /v1/catalog（不发送 API 密钥或 HMAC 请求头）
+var catalog = await paymos.Catalog.GetAsync();
+
+// 实时汇率 — GET /v1/rates（支持 pk_ 或 rk_ 密钥）
+var rates = await paymos.Rates.GetAsync(new RatesOptions(
+    Currency: ["USDT", "USDC"],
+    Fiat: ["USD", "EUR"]));
+
+// 项目支付方式与 PaymentWindowSeconds — GET /v1/projects/{project_id}/payment-methods（需要 pk_ 密钥）
+var methods = await paymos.Projects.PaymentMethodsAsync("prj_...");
+Console.WriteLine($"{methods.PaymentWindowSeconds}s, {methods.Items.Count} methods");
+```
+
+### 提现、费用预估与幂等校验
+
+发起提现前，使用出款密钥（`rk_test_...` 或 `rk_live_...`）查询可用网络、最低限额、手续费以及目标地址的 `warm`/`cold` 预估：
+
+```csharp
+var options = await paymos.Withdrawals.OptionsAsync();
+var estimate = await paymos.Withdrawals.EstimateAsync(new EstimateWithdrawalRequest(
+    Currency: "USDT",
+    Network: "TRC20",
+    DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+    Amount: "50.00"));
+Console.WriteLine($"{estimate.Fee} ({estimate.DestinationState}), blockers: {estimate.Blockers.Count}");
+
+try
+{
+    var withdrawal = await paymos.Withdrawals.CreateAsync(new CreateWithdrawalRequest(
+        DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+        Network: "TRC20",
+        Currency: "USDT",
+        Amount: "50.00",
+        ExternalOrderId: "payout_2026_05_01_001",
+        MaxFee: "2.00")); // 可选手续费上限
+}
+catch (PaymosApiException ex) when (ex.StatusCode == 409)
+{
+    if (ex.Code == "withdrawal_fee_exceeded")
+        Console.WriteLine($"{ex.ActualFee} > {ex.MaxFee}");
+    else if (ex.Code == "withdrawal_idempotency_conflict")
+        Console.WriteLine($"{ex.ExistingWithdrawalId}: {string.Join(", ", ex.ConflictingFields)}");
+    throw;
+}
+
+// 广播上链后，提现列表条目包含可选的 TxHash 与 ExplorerUrl
+var page = await paymos.Withdrawals.ListAsync(new WithdrawalListOptions(
+    Limit: 20,
+    Status: [WithdrawalStatus.Completed]));
+foreach (var item in page.Items)
+    Console.WriteLine($"{item.WithdrawalId} {item.TxHash} {item.ExplorerUrl}");
+```
+
+传入 `MaxFee` 可在实时手续费超过上限时直接拒绝出款（`409 withdrawal_fee_exceeded`，附带 `ex.ActualFee` 与 `ex.MaxFee`）。`Withdrawals.CreateAsync` 在重放时严格校验参数：相同 `ExternalOrderId` 且参数完全一致返回 HTTP `200` 与 `Idempotent-Replayed: true`，参数不一致则抛出 `PaymosApiException`（`409 withdrawal_idempotency_conflict`），可通过 `ex.ExistingWithdrawalId` 和 `ex.ConflictingFields`（其他错误默认为空列表）查看冲突详情。
+
 支付通道（Payment Channel）是为单个付款方分配的一组可长期复用的充值地址。创建通道、读取各网络地址，随后轮询已确认充值记录流并持久化游标：
 
 ```csharp

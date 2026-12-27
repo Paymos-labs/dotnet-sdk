@@ -86,6 +86,64 @@ foreach (var item in cartInvoice.Order.Products ?? [])
 
 Все методы возвращают строго типизированные record-типы. `ListAsync` отдаёт одну страницу `Page<T>`, а `IterateAsync` предоставляет ограниченный `IAsyncEnumerable<T>`, который сам листает курсоры. При ошибке API выбрасывается `PaymosApiException` — в нём сохраняются HTTP-статус, код проблемы, имя поля, заголовки, тело ответа, категория ошибки и значение `Retry-After`.
 
+### Каталог, курсы и методы оплаты
+
+```csharp
+// Публичный каталог активов и сетей — GET /v1/catalog (без API-ключа и HMAC-заголовков)
+var catalog = await paymos.Catalog.GetAsync();
+
+// Актуальные курсы — GET /v1/rates (ключ pk_ или rk_)
+var rates = await paymos.Rates.GetAsync(new RatesOptions(
+    Currency: ["USDT", "USDC"],
+    Fiat: ["USD", "EUR"]));
+
+// Методы оплаты проекта и PaymentWindowSeconds — GET /v1/projects/{project_id}/payment-methods (ключ pk_)
+var methods = await paymos.Projects.PaymentMethodsAsync("prj_...");
+Console.WriteLine($"{methods.PaymentWindowSeconds}s, {methods.Items.Count} methods");
+```
+
+### Выводы, оценка комиссии и идемпотентность
+
+С ключом выплат (`rk_test_...` или `rk_live_...`) проверьте доступные сети, минимумы, комиссии и оценку адреса (`warm`/`cold`) до создания вывода:
+
+```csharp
+var options = await paymos.Withdrawals.OptionsAsync();
+var estimate = await paymos.Withdrawals.EstimateAsync(new EstimateWithdrawalRequest(
+    Currency: "USDT",
+    Network: "TRC20",
+    DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+    Amount: "50.00"));
+Console.WriteLine($"{estimate.Fee} ({estimate.DestinationState}), blockers: {estimate.Blockers.Count}");
+
+try
+{
+    var withdrawal = await paymos.Withdrawals.CreateAsync(new CreateWithdrawalRequest(
+        DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+        Network: "TRC20",
+        Currency: "USDT",
+        Amount: "50.00",
+        ExternalOrderId: "payout_2026_05_01_001",
+        MaxFee: "2.00")); // необязательный потолок комиссии
+}
+catch (PaymosApiException ex) when (ex.StatusCode == 409)
+{
+    if (ex.Code == "withdrawal_fee_exceeded")
+        Console.WriteLine($"{ex.ActualFee} > {ex.MaxFee}");
+    else if (ex.Code == "withdrawal_idempotency_conflict")
+        Console.WriteLine($"{ex.ExistingWithdrawalId}: {string.Join(", ", ex.ConflictingFields)}");
+    throw;
+}
+
+// После отправки транзакции элементы списка содержат TxHash и ExplorerUrl
+var page = await paymos.Withdrawals.ListAsync(new WithdrawalListOptions(
+    Limit: 20,
+    Status: [WithdrawalStatus.Completed]));
+foreach (var item in page.Items)
+    Console.WriteLine($"{item.WithdrawalId} {item.TxHash} {item.ExplorerUrl}");
+```
+
+Поле `MaxFee` отклонит вывод с кодом `409 withdrawal_fee_exceeded` (`ex.ActualFee`, `ex.MaxFee`), если текущая комиссия сети превысит заданный предел. В `Withdrawals.CreateAsync` при повторе действует строгая проверка параметров: тот же `ExternalOrderId` с прежними параметрами вернёт HTTP `200` и заголовок `Idempotent-Replayed: true`, а изменённые параметры выбросят `PaymosApiException` (`409 withdrawal_idempotency_conflict`) с `ex.ExistingWithdrawalId` и `ex.ConflictingFields` (пустой список по умолчанию для остальных ошибок).
+
 Платёжный канал — набор постоянных адресов для пополнения, закреплённый за одним плательщиком. Создайте канал, прочитайте доступные сети, затем опрашивайте ленту подтверждённых депозитов и сохраняйте курсор:
 
 ```csharp

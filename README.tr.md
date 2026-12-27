@@ -86,6 +86,64 @@ foreach (var item in cartInvoice.Order.Products ?? [])
 
 Her işlem güçlü tipli `record` nesneleri döndürür. `ListAsync` tek bir `Page<T>` sayfası döndürür; `IterateAsync`, imleçleri otomatik olarak takip eden sınırlı bir `IAsyncEnumerable<T>` sunar. API hataları `PaymosApiException` fırlatır ve durum kodunu, sorun kodunu, alan adını, yanıt başlıklarını, gövdeyi, hata türünü ve `Retry-After` değerini korur.
 
+### Katalog, kurlar ve ödeme yöntemleri
+
+```csharp
+// Herkese açık varlık ve ağ kataloğu — GET /v1/catalog (API anahtarı veya HMAC başlığı olmadan)
+var catalog = await paymos.Catalog.GetAsync();
+
+// Güncel kurlar — GET /v1/rates (Payment pk_ veya Payout rk_ anahtarı)
+var rates = await paymos.Rates.GetAsync(new RatesOptions(
+    Currency: ["USDT", "USDC"],
+    Fiat: ["USD", "EUR"]));
+
+// Proje ödeme yöntemleri ve PaymentWindowSeconds — GET /v1/projects/{project_id}/payment-methods (pk_ anahtarı)
+var methods = await paymos.Projects.PaymentMethodsAsync("prj_...");
+Console.WriteLine($"{methods.PaymentWindowSeconds}s, {methods.Items.Count} methods");
+```
+
+### Çekimler, komisyon tahmini ve idempotans
+
+Çekim oluşturmadan önce bir Payout anahtarıyla (`rk_test_...` veya `rk_live_...`) uygun ağları, alt limitleri, komisyonları ve `warm`/`cold` hedef tahminini kontrol edin:
+
+```csharp
+var options = await paymos.Withdrawals.OptionsAsync();
+var estimate = await paymos.Withdrawals.EstimateAsync(new EstimateWithdrawalRequest(
+    Currency: "USDT",
+    Network: "TRC20",
+    DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+    Amount: "50.00"));
+Console.WriteLine($"{estimate.Fee} ({estimate.DestinationState}), blockers: {estimate.Blockers.Count}");
+
+try
+{
+    var withdrawal = await paymos.Withdrawals.CreateAsync(new CreateWithdrawalRequest(
+        DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+        Network: "TRC20",
+        Currency: "USDT",
+        Amount: "50.00",
+        ExternalOrderId: "payout_2026_05_01_001",
+        MaxFee: "2.00")); // isteğe bağlı komisyon tavanı
+}
+catch (PaymosApiException ex) when (ex.StatusCode == 409)
+{
+    if (ex.Code == "withdrawal_fee_exceeded")
+        Console.WriteLine($"{ex.ActualFee} > {ex.MaxFee}");
+    else if (ex.Code == "withdrawal_idempotency_conflict")
+        Console.WriteLine($"{ex.ExistingWithdrawalId}: {string.Join(", ", ex.ConflictingFields)}");
+    throw;
+}
+
+// Çekim ağa yayınlandıktan sonra liste öğelerinde TxHash ve ExplorerUrl yer alır
+var page = await paymos.Withdrawals.ListAsync(new WithdrawalListOptions(
+    Limit: 20,
+    Status: [WithdrawalStatus.Completed]));
+foreach (var item in page.Items)
+    Console.WriteLine($"{item.WithdrawalId} {item.TxHash} {item.ExplorerUrl}");
+```
+
+`MaxFee` tanımlandığında canlı ağ komisyonu tavanı aşarsa işlem `409 withdrawal_fee_exceeded` (`ex.ActualFee`, `ex.MaxFee`) ile reddedilir. `Withdrawals.CreateAsync` tekrarda parametreleri sıkı biçimde doğrular: aynı `ExternalOrderId` ve birebir aynı parametrelerle tekrar çağrı HTTP `200` ile `Idempotent-Replayed: true` döndürür; farklı parametrelerde `PaymosApiException` (`409 withdrawal_idempotency_conflict`, `ex.ExistingWithdrawalId` ve diğer hatalarda varsayılan olarak boş liste dönen `ex.ConflictingFields`) fırlatılır.
+
 Ödeme kanalı, tek bir ödeyiciye ait yeniden kullanılabilir yatırma adresleri kümesidir. Kanalı oluşturun, ağlarını okuyun, ardından onaylı yatırma akışını düzenli olarak sorgulayıp imleci kaydedin:
 
 ```csharp

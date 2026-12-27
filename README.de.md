@@ -86,6 +86,64 @@ foreach (var item in cartInvoice.Order.Products ?? [])
 
 Jede Operation liefert stark typisierte Records zurück. `ListAsync` gibt eine einzelne Seite `Page<T>` zurück; `IterateAsync` stellt ein begrenztes `IAsyncEnumerable<T>` bereit, das Cursorn automatisch folgt. API-Fehler werfen `PaymosApiException` und bewahren HTTP-Status, Problemcode, Feld, Antwort-Header, Body, Fehlerkategorie sowie `Retry-After`.
 
+### Katalog, Wechselkurse und Zahlungsmethoden
+
+```csharp
+// Öffentlicher Asset- und Netzwerkkatalog — GET /v1/catalog (ohne API-Key und HMAC-Header)
+var catalog = await paymos.Catalog.GetAsync();
+
+// Wechselkurse — GET /v1/rates (Payment-Key pk_ oder Payout-Key rk_)
+var rates = await paymos.Rates.GetAsync(new RatesOptions(
+    Currency: ["USDT", "USDC"],
+    Fiat: ["USD", "EUR"]));
+
+// Projekt-Zahlungsmethoden und PaymentWindowSeconds — GET /v1/projects/{project_id}/payment-methods (pk_-Schlüssel)
+var methods = await paymos.Projects.PaymentMethodsAsync("prj_...");
+Console.WriteLine($"{methods.PaymentWindowSeconds}s, {methods.Items.Count} methods");
+```
+
+### Auszahlungen, Gebührenschätzung und Idempotenz
+
+Prüfen Sie mit einem Payout-Schlüssel (`rk_test_...` oder `rk_live_...`) verfügbare Netzwerke, Mindestbeträge, Gebühren und eine Warm/Cold-Schätzung vor der Auszahlung:
+
+```csharp
+var options = await paymos.Withdrawals.OptionsAsync();
+var estimate = await paymos.Withdrawals.EstimateAsync(new EstimateWithdrawalRequest(
+    Currency: "USDT",
+    Network: "TRC20",
+    DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+    Amount: "50.00"));
+Console.WriteLine($"{estimate.Fee} ({estimate.DestinationState}), blockers: {estimate.Blockers.Count}");
+
+try
+{
+    var withdrawal = await paymos.Withdrawals.CreateAsync(new CreateWithdrawalRequest(
+        DestinationAddress: "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7",
+        Network: "TRC20",
+        Currency: "USDT",
+        Amount: "50.00",
+        ExternalOrderId: "payout_2026_05_01_001",
+        MaxFee: "2.00")); // optionale Gebührenobergrenze
+}
+catch (PaymosApiException ex) when (ex.StatusCode == 409)
+{
+    if (ex.Code == "withdrawal_fee_exceeded")
+        Console.WriteLine($"{ex.ActualFee} > {ex.MaxFee}");
+    else if (ex.Code == "withdrawal_idempotency_conflict")
+        Console.WriteLine($"{ex.ExistingWithdrawalId}: {string.Join(", ", ex.ConflictingFields)}");
+    throw;
+}
+
+// Nach dem Broadcast enthalten Listeneinträge optional TxHash und ExplorerUrl
+var page = await paymos.Withdrawals.ListAsync(new WithdrawalListOptions(
+    Limit: 20,
+    Status: [WithdrawalStatus.Completed]));
+foreach (var item in page.Items)
+    Console.WriteLine($"{item.WithdrawalId} {item.TxHash} {item.ExplorerUrl}");
+```
+
+Mit `MaxFee` lehnt der Server die Auszahlung per `409 withdrawal_fee_exceeded` (`ex.ActualFee`, `ex.MaxFee`) ab, falls die aktuelle Gebühr darüber liegt. `Withdrawals.CreateAsync` prüft Parameter bei Wiederholungen strikt: dieselbe `ExternalOrderId` mit identischen Parametern liefert HTTP `200` samt `Idempotent-Replayed: true`, während abweichende Parameter `PaymosApiException` (`409 withdrawal_idempotency_conflict`) mit `ex.ExistingWithdrawalId` und `ex.ConflictingFields` (bei anderen Fehlern standardmäßig leer) auslösen.
+
 Ein Zahlungskanal ist ein wiederverwendbarer Satz von Einzahlungsadressen für genau einen Zahler. Erstellen Sie ihn, lesen Sie seine Netzwerke aus und rufen Sie anschließend regelmäßig den Feed bestätigter Einzahlungen ab, wobei Sie den Cursor speichern:
 
 ```csharp

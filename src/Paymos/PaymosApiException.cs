@@ -23,6 +23,10 @@ public sealed class PaymosApiException : PaymosException
     public string? Field { get; }
     public IReadOnlyList<PaymosProblemError> Errors { get; }
     public string? TraceId { get; }
+    public string? ActualFee { get; }
+    public string? MaxFee { get; }
+    public string? ExistingWithdrawalId { get; }
+    public IReadOnlyList<string> ConflictingFields { get; }
     public string Kind { get; }
     public TimeSpan? RetryAfter { get; }
 
@@ -48,6 +52,10 @@ public sealed class PaymosApiException : PaymosException
         Field = problem?.Field;
         Errors = problem?.Errors ?? [];
         TraceId = problem?.TraceId;
+        ActualFee = problem?.ActualFee;
+        MaxFee = problem?.MaxFee;
+        ExistingWithdrawalId = problem?.ExistingWithdrawalId;
+        ConflictingFields = problem?.ConflictingFields ?? Array.Empty<string>();
         Headers = headers.ToDictionary(x => x.Key.ToLowerInvariant(), x => string.Join(",", x.Value));
         Kind = statusCode switch
         {
@@ -100,6 +108,31 @@ public sealed class PaymosApiException : PaymosException
                           && traceElement.ValueKind == JsonValueKind.String
                 ? traceElement.GetString()
                 : null;
+            var actualFee = root.TryGetProperty("actual_fee", out var actualFeeElement)
+                            && actualFeeElement.ValueKind == JsonValueKind.String
+                ? actualFeeElement.GetString()
+                : null;
+            var maxFee = root.TryGetProperty("max_fee", out var maxFeeElement)
+                         && maxFeeElement.ValueKind == JsonValueKind.String
+                ? maxFeeElement.GetString()
+                : null;
+            var existingWithdrawalId = root.TryGetProperty("existing_withdrawal_id", out var existingElement)
+                                       && existingElement.ValueKind == JsonValueKind.String
+                ? existingElement.GetString()
+                : null;
+            IReadOnlyList<string> conflictingFields = Array.Empty<string>();
+            if (root.TryGetProperty("conflicting_fields", out var conflictingElement)
+                && conflictingElement.ValueKind == JsonValueKind.Array)
+            {
+                var fields = new List<string>();
+                foreach (var item in conflictingElement.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String && item.GetString() is { } fieldName)
+                        fields.Add(fieldName);
+                }
+                if (fields.Count > 0)
+                    conflictingFields = fields;
+            }
             var errors = new List<PaymosProblemError>();
             if (root.TryGetProperty("errors", out var errorsElement)
                 && errorsElement.ValueKind == JsonValueKind.Array)
@@ -121,7 +154,19 @@ public sealed class PaymosApiException : PaymosException
                 }
             }
 
-            return new ParsedProblem(type, title, status, detail, code, field, errors, traceId);
+            return new ParsedProblem(
+                type,
+                title,
+                status,
+                detail,
+                code,
+                field,
+                errors,
+                traceId,
+                actualFee,
+                maxFee,
+                existingWithdrawalId,
+                conflictingFields);
         }
         catch (JsonException) { }
         return null;
@@ -152,5 +197,9 @@ public sealed class PaymosApiException : PaymosException
         string Code,
         string? Field,
         IReadOnlyList<PaymosProblemError> Errors,
-        string? TraceId);
+        string? TraceId,
+        string? ActualFee,
+        string? MaxFee,
+        string? ExistingWithdrawalId,
+        IReadOnlyList<string> ConflictingFields);
 }
