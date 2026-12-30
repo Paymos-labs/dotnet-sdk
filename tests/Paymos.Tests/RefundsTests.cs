@@ -26,7 +26,8 @@ internal static class RefundsTests
             ("sandbox refusal stays structured", SandboxRefusedAsync),
             ("repeated cursor is rejected", RepeatedCursorAsync),
             ("cursor traversal respects page bound", PageBoundAsync),
-            ("create validates inputs before transport", InvalidInputAsync)
+            ("create validates inputs before transport", InvalidInputAsync),
+            ("dot-segment resource ids are rejected before transport", DotSegmentIdsRejectedAsync)
         };
         var failed = 0;
         foreach (var (name, run) in cases)
@@ -346,6 +347,33 @@ internal static class RefundsTests
         await ThrowsAsync<ArgumentException>(() => client.Refunds.CreateAsync("inv_1", RefundMode.Full, " "));
         await ThrowsAsync<ArgumentOutOfRangeException>(() => client.Refunds.CreateAsync("inv_1", (RefundMode)99, "key"));
         await ThrowsAsync<ArgumentException>(() => client.Refunds.GetAsync(""));
+        handler.Complete(0);
+    }
+
+    private static async Task DotSegmentIdsRejectedAsync()
+    {
+        using var handler = new RefundHandler();
+        using var http = new HttpClient(handler);
+        using var client = Client(http);
+        foreach (var badId in new[] { ".", "..", " . ", " .. ", "\t..\n" })
+        {
+            await ThrowsAsync<ArgumentException>(() => client.Refunds.GetAsync(badId));
+            await ThrowsAsync<ArgumentException>(() => client.Refunds.SimulateAsync(badId, "completed"));
+            await ThrowsAsync<ArgumentException>(() => client.Invoices.GetAsync(badId));
+            await ThrowsAsync<ArgumentException>(() => client.Invoices.CancelAsync(badId, "reason"));
+            await ThrowsAsync<ArgumentException>(() => client.Invoices.ConfirmPaymentAsync(badId, "USDT", "TRC20"));
+            await ThrowsAsync<ArgumentException>(() => client.Invoices.SimulatePaymentAsync(badId, "paid"));
+            await ThrowsAsync<ArgumentException>(() => client.Withdrawals.GetAsync(badId));
+            await ThrowsAsync<ArgumentException>(() => client.Withdrawals.CancelAsync(badId, "reason"));
+            await ThrowsAsync<ArgumentException>(() => client.Withdrawals.SimulateCompletionAsync(badId));
+            await ThrowsAsync<ArgumentException>(() => client.PaymentChannels.GetAsync(badId));
+            await ThrowsAsync<ArgumentException>(() => client.PaymentChannels.BlockAsync(badId));
+            await ThrowsAsync<ArgumentException>(() => client.PaymentChannels.UnblockAsync(badId));
+            await ThrowsAsync<ArgumentException>(() => client.PaymentChannels.SimulateDepositAsync(
+                badId, new SimulateDepositRequest("10.00", "USDT", "TRC20")));
+            await ThrowsAsync<ArgumentException>(() => client.PaymentChannelDeposits.GetAsync(badId));
+            await ThrowsAsync<ArgumentException>(() => client.Projects.PaymentMethodsAsync(badId));
+        }
         handler.Complete(0);
     }
 

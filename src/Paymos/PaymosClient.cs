@@ -53,21 +53,11 @@ public sealed class PaymosClient : IDisposable
         _apiKey = apiKey;
         _apiSecret = apiSecret;
         _ownsHttpClient = httpClient is null;
-        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        _baseUri = baseUri ?? new Uri("https://api.paymos.io", UriKind.Absolute);
-        if (!_baseUri.IsAbsoluteUri)
-            throw new ArgumentException("Base URI must be absolute.", nameof(baseUri));
-        // The API secret signs every request, so this scheme decides whether that credential is
-        // readable in transit. HTTPS in production; plain HTTP only against a loopback host, which
-        // is what a local integration test points at. Mirrors the Rust SDK's validate_base_url.
-        var loopback = _baseUri.IsLoopback;
-        if (!string.Equals(_baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-            && !(string.Equals(_baseUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && loopback))
+        _http = httpClient ?? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }, disposeHandler: true)
         {
-            throw new ArgumentException(
-                "Base URI must use HTTPS (HTTP is allowed only for loopback tests).",
-                nameof(baseUri));
-        }
+            Timeout = TimeSpan.FromSeconds(30)
+        };
+        _baseUri = ValidateBaseUri(baseUri ?? new Uri("https://api.paymos.io", UriKind.Absolute));
         _time = timeProvider ?? TimeProvider.System;
         _maxRetries = maxRetries;
         _baseDelay = baseDelay ?? TimeSpan.FromMilliseconds(150);
@@ -191,6 +181,95 @@ public sealed class PaymosClient : IDisposable
         Task.Delay(delay, _time, cancellationToken);
 
     private static bool IsSafe(string method) => method is "GET" or "HEAD" or "OPTIONS";
+
+    private static Uri ValidateBaseUri(Uri baseUri)
+    {
+        if (!baseUri.IsAbsoluteUri)
+            throw new ArgumentException("Base URI must be absolute.", nameof(baseUri));
+
+        var raw = baseUri.OriginalString;
+        foreach (var ch in raw)
+        {
+            if (ch <= 0x20 || ch == 0x7F || ch is '%' or '?' or '#' or '@' or '\\')
+            {
+                throw new ArgumentException(
+                    "Base URI must contain only scheme and authority without userinfo, query, fragment, or percent-encoding.",
+                    nameof(baseUri));
+            }
+        }
+
+        if (string.IsNullOrEmpty(baseUri.Host)
+            || !string.IsNullOrEmpty(baseUri.UserInfo)
+            || !string.IsNullOrEmpty(baseUri.Query)
+            || !string.IsNullOrEmpty(baseUri.Fragment))
+        {
+            throw new ArgumentException(
+                "Base URI must contain only scheme and authority.",
+                nameof(baseUri));
+        }
+
+        var schemeSeparator = raw.IndexOf("://", StringComparison.Ordinal);
+        if (schemeSeparator <= 0)
+            throw new ArgumentException("Base URI must contain only scheme and authority.", nameof(baseUri));
+
+        var rest = raw[(schemeSeparator + 3)..];
+        var slashIndex = rest.IndexOf('/', StringComparison.Ordinal);
+        var rawAuthority = slashIndex < 0 ? rest : rest[..slashIndex];
+        var rawPath = slashIndex < 0 ? string.Empty : rest[slashIndex..];
+        if (rawAuthority.Length == 0
+            || rawAuthority.EndsWith(':')
+            || (rawPath.Length > 0 && !string.Equals(rawPath, "/", StringComparison.Ordinal))
+            || !string.Equals(baseUri.AbsolutePath, "/", StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                "Base URI must contain only scheme and authority without a path.",
+                nameof(baseUri));
+        }
+
+        // The API secret signs every request, so this scheme decides whether that credential is
+        // readable in transit. HTTPS in production; plain HTTP only against a loopback host, which
+        // is what a local integration test points at. Mirrors the Rust SDK's validate_base_url.
+        // Inspect the raw authority host (not baseUri.Host), because .NET System.Uri silently
+        // rewrites the literal hostname "loopback" to "localhost" on Uri.Host.
+        var isHttps = string.Equals(baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+        var isHttp = string.Equals(baseUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase);
+        string rawHost;
+        if (rawAuthority.StartsWith('['))
+        {
+            var closeBracket = rawAuthority.IndexOf(']');
+            if (closeBracket <= 1)
+                throw new ArgumentException("Base URI has an invalid IPv6 host.", nameof(baseUri));
+            rawHost = rawAuthority[1..closeBracket];
+        }
+        else
+        {
+            var colonIndex = rawAuthority.IndexOf(':');
+            rawHost = colonIndex < 0 ? rawAuthority : rawAuthority[..colonIndex];
+        }
+
+        var loopback = string.Equals(rawHost, "localhost", StringComparison.OrdinalIgnoreCase)
+            || (IPAddress.TryParse(rawHost, out var address) && IPAddress.IsLoopback(address));
+        if (!isHttps && !(isHttp && loopback))
+        {
+            throw new ArgumentException(
+                "Base URI must use HTTPS (HTTP is allowed only for loopback tests).",
+                nameof(baseUri));
+        }
+
+        return raw.EndsWith('/')
+            ? new Uri(raw[..^1], UriKind.Absolute)
+            : baseUri;
+    }
+
+    internal static void ValidateResourceId(
+        string value,
+        [CallerArgumentExpression(nameof(value))] string? paramName = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value, paramName);
+        var trimmed = value.Trim();
+        if (trimmed is "." or "..")
+            throw new ArgumentException("Resource ID must not be a dot path segment.", paramName);
+    }
 }
 
 public sealed class InvoiceResource(PaymosClient client)
@@ -259,7 +338,7 @@ public sealed class InvoiceResource(PaymosClient client)
             maxPages,
             cancellationToken);
 
-    private static void ValidateId(string value) => ArgumentException.ThrowIfNullOrWhiteSpace(value);
+    private static void ValidateId(string value) => PaymosClient.ValidateResourceId(value, nameof(value));
 
     private static void ValidateReason(string value)
     {
@@ -295,7 +374,7 @@ public sealed class WithdrawalResource(PaymosClient client)
 
     public Task<Withdrawal> GetAsync(string id, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        PaymosClient.ValidateResourceId(id);
         return client.SendAsync<Withdrawal>(
             "GET", $"/v1/withdrawals/{RequestSigner.EncodePathSegment(id)}", cancellationToken: cancellationToken);
     }
@@ -308,7 +387,7 @@ public sealed class WithdrawalResource(PaymosClient client)
 
     public Task<Withdrawal> CancelAsync(string id, string reason, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        PaymosClient.ValidateResourceId(id);
         if (string.IsNullOrWhiteSpace(reason) || reason.Length > 500)
             throw new ArgumentException("Cancellation reason must contain 1 to 500 characters.", nameof(reason));
         return client.SendAsync<Withdrawal>(
@@ -318,7 +397,7 @@ public sealed class WithdrawalResource(PaymosClient client)
 
     public Task<Withdrawal> SimulateCompletionAsync(string id, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        PaymosClient.ValidateResourceId(id);
         return client.SendAsync<Withdrawal>(
             "POST", $"/v1/sandbox/withdrawals/{RequestSigner.EncodePathSegment(id)}/simulate-completion",
             cancellationToken: cancellationToken);
@@ -341,7 +420,7 @@ public sealed class RefundResource(PaymosClient client)
 {
     public Task<Refund> SimulateAsync(string id, string status, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        PaymosClient.ValidateResourceId(id);
         if (status is not ("completed" or "failed" or "cancelled"))
             throw new ArgumentOutOfRangeException(nameof(status));
         return client.SendAsync<Refund>("POST", $"/v1/sandbox/refunds/{RequestSigner.EncodePathSegment(id)}/simulate",
@@ -365,7 +444,7 @@ public sealed class RefundResource(PaymosClient client)
 
     public Task<Refund> GetAsync(string id, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        PaymosClient.ValidateResourceId(id);
         return client.SendAsync<Refund>(
             "GET", $"/v1/refunds/{RequestSigner.EncodePathSegment(id)}", cancellationToken: cancellationToken);
     }
@@ -404,7 +483,7 @@ public sealed class PaymentChannelResource(PaymosClient client)
 
     public Task<PaymentChannel> GetAsync(string id, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        PaymosClient.ValidateResourceId(id);
         return client.SendAsync<PaymentChannel>(
             "GET", $"/v1/payment-channels/{RequestSigner.EncodePathSegment(id)}",
             cancellationToken: cancellationToken);
@@ -421,7 +500,7 @@ public sealed class PaymentChannelResource(PaymosClient client)
     /// <summary>Returns the updated channel — this is not a void call.</summary>
     public Task<PaymentChannel> BlockAsync(string id, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        PaymosClient.ValidateResourceId(id);
         return client.SendAsync<PaymentChannel>(
             "POST", $"/v1/payment-channels/{RequestSigner.EncodePathSegment(id)}/block",
             cancellationToken: cancellationToken);
@@ -430,7 +509,7 @@ public sealed class PaymentChannelResource(PaymosClient client)
     /// <summary>Returns the updated channel — this is not a void call.</summary>
     public Task<PaymentChannel> UnblockAsync(string id, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        PaymosClient.ValidateResourceId(id);
         return client.SendAsync<PaymentChannel>(
             "POST", $"/v1/payment-channels/{RequestSigner.EncodePathSegment(id)}/unblock",
             cancellationToken: cancellationToken);
@@ -442,7 +521,7 @@ public sealed class PaymentChannelResource(PaymosClient client)
         SimulateDepositRequest payload,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        PaymosClient.ValidateResourceId(id);
         ArgumentNullException.ThrowIfNull(payload);
         ArgumentException.ThrowIfNullOrWhiteSpace(payload.Amount);
         ArgumentException.ThrowIfNullOrWhiteSpace(payload.Currency);
@@ -469,7 +548,7 @@ public sealed class PaymentChannelDepositResource(PaymosClient client)
 {
     public Task<PaymentChannelDeposit> GetAsync(string id, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        PaymosClient.ValidateResourceId(id);
         return client.SendAsync<PaymentChannelDeposit>(
             "GET", $"/v1/payment-channel-deposits/{RequestSigner.EncodePathSegment(id)}",
             cancellationToken: cancellationToken);
@@ -523,7 +602,7 @@ public sealed class ProjectResource(PaymosClient client)
         string projectId,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        PaymosClient.ValidateResourceId(projectId);
         return client.SendAsync<ProjectPaymentMethods>(
             "GET",
             $"/v1/projects/{RequestSigner.EncodePathSegment(projectId)}/payment-methods",
@@ -540,7 +619,11 @@ public sealed class BalanceResource(PaymosClient client)
 public sealed class SystemResource(PaymosClient client)
 {
     public Task<ServerTime> TimeAsync(CancellationToken cancellationToken = default) =>
-        client.SendAsync<ServerTime>("GET", "/v1/time", cancellationToken: cancellationToken);
+        client.SendAsync<ServerTime>(
+            "GET",
+            "/v1/time",
+            cancellationToken: cancellationToken,
+            authenticated: false);
 }
 
 internal static class Cursor

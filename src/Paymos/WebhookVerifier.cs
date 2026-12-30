@@ -24,13 +24,13 @@ public sealed class WebhookVerifier
         if (_tolerance < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(tolerance));
     }
 
-    public bool Verify(string signatureHeader, ReadOnlySpan<byte> rawBody, DateTimeOffset? now = null)
+    public bool Verify(string? signatureHeader, ReadOnlySpan<byte> rawBody, DateTimeOffset? now = null)
     {
         try { AssertValid(signatureHeader, rawBody, now); return true; }
         catch (PaymosException) { return false; }
     }
 
-    public void AssertValid(string signatureHeader, ReadOnlySpan<byte> rawBody, DateTimeOffset? now = null)
+    public void AssertValid(string? signatureHeader, ReadOnlySpan<byte> rawBody, DateTimeOffset? now = null)
     {
         var (timestamp, signatures) = ParseHeader(signatureHeader);
         var current = now ?? DateTimeOffset.UtcNow;
@@ -52,7 +52,7 @@ public sealed class WebhookVerifier
         throw new WebhookSignatureException("Webhook signature does not match payload.");
     }
 
-    public JsonElement ConstructEvent(string signatureHeader, ReadOnlySpan<byte> rawBody, DateTimeOffset? now = null)
+    public JsonElement ConstructEvent(string? signatureHeader, ReadOnlySpan<byte> rawBody, DateTimeOffset? now = null)
     {
         AssertValid(signatureHeader, rawBody, now);
         using var document = ParseEnvelope(rawBody);
@@ -60,7 +60,7 @@ public sealed class WebhookVerifier
     }
 
     public WebhookEvent<TData> ConstructEvent<TData>(
-        string signatureHeader,
+        string? signatureHeader,
         ReadOnlySpan<byte> rawBody,
         DateTimeOffset? now = null)
     {
@@ -97,8 +97,10 @@ public sealed class WebhookVerifier
         return document;
     }
 
-    private static (long Timestamp, string[] Signatures) ParseHeader(string header)
+    private static (long Timestamp, string[] Signatures) ParseHeader(string? header)
     {
+        if (string.IsNullOrWhiteSpace(header))
+            throw new WebhookSignatureException("Webhook signature header is missing or malformed.");
         long? timestamp = null; var signatures = new List<string>();
         foreach (var part in header.Split(','))
         {

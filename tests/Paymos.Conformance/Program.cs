@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -34,6 +35,69 @@ await client.Withdrawals.CreateAsync(new("address", "tron", "USDT", "5.00", "pay
 await client.Withdrawals.CancelAsync("wdr_1", "reason"); await client.Withdrawals.SimulateCompletionAsync("wdr_1"); await client.Balances.GetAsync();
 Equal(new[] { "GET /v1/time", "POST /v1/invoices", "GET /v1/invoices/inv%2F1", "GET /v1/invoices?limit=1", "POST /v1/invoices/inv_1/cancel", "POST /v1/invoices/inv_1/confirm-payment", "POST /v1/sandbox/invoices/inv_1/simulate-payment", "POST /v1/withdrawals", "GET /v1/withdrawals/wdr_1", "GET /v1/withdrawals?limit=1", "POST /v1/withdrawals/wdr_1/cancel", "POST /v1/sandbox/withdrawals/wdr_1/simulate-completion", "GET /v1/balances" }, handler.Paths.ToArray());
 True(handler.UserAgents.All(x => x == $"paymos-dotnet/{SdkVersion.Value}"));
+// C8-07: GET /v1/time must be anonymous (no Authorization or X-Request-Timestamp headers).
+True(!handler.HasAuthorization[0]);
+True(!handler.HasTimestamp[0]);
+True(handler.HasAuthorization.Skip(1).All(x => x));
+True(handler.HasTimestamp.Skip(1).All(x => x));
+
+// C8-05: null, empty, or whitespace signature headers fail closed without NullReferenceException.
+var nullSigBody = Encoding.UTF8.GetBytes("{}");
+var nullSigNow = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000L);
+foreach (string? badHeader in new string?[] { null, "", "   " })
+{
+    True(!verifier.Verify(badHeader, nullSigBody, nullSigNow));
+    try { verifier.AssertValid(badHeader, nullSigBody, nullSigNow); throw new Exception("Expected WebhookSignatureException"); }
+    catch (WebhookSignatureException) { }
+    try { verifier.ConstructEvent(badHeader, nullSigBody, nullSigNow); throw new Exception("Expected WebhookSignatureException"); }
+    catch (WebhookSignatureException) { }
+    try { verifier.ConstructEvent<JsonElement>(badHeader, nullSigBody, nullSigNow); throw new Exception("Expected WebhookSignatureException"); }
+    catch (WebhookSignatureException) { }
+}
+
+// C8-03: default HttpClient disables automatic redirects (SocketsHttpHandler.AllowAutoRedirect = false).
+{
+    var redirectListener = new TcpListener(IPAddress.Loopback, 0);
+    redirectListener.Start();
+    var redirectPort = ((IPEndPoint)redirectListener.LocalEndpoint).Port;
+    var acceptedCount = 0;
+    var serverTask = Task.Run(async () =>
+    {
+        using var socket = await redirectListener.AcceptTcpClientAsync();
+        Interlocked.Increment(ref acceptedCount);
+        using var stream = socket.GetStream();
+        var buffer = new byte[4096];
+        _ = await stream.ReadAsync(buffer);
+        var responseBytes = Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{redirectPort}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        await stream.WriteAsync(responseBytes);
+        await stream.FlushAsync();
+    });
+    try
+    {
+        using var defaultRedirectClient = new PaymosClient(
+            "pk_test_key",
+            "sk_test_secret",
+            baseUri: new Uri($"http://127.0.0.1:{redirectPort}"),
+            timeProvider: new FixedTimeProvider(),
+            maxRetries: 0);
+        try
+        {
+            await defaultRedirectClient.Invoices.GetAsync("inv_1");
+            throw new Exception("Expected 307 redirect API exception");
+        }
+        catch (PaymosApiException redirectErr)
+        {
+            Equal(307, redirectErr.StatusCode);
+        }
+        await serverTask;
+        Equal(1, acceptedCount);
+    }
+    finally
+    {
+        redirectListener.Stop();
+    }
+}
 
 var retryHandler = new SequenceHandler(HttpStatusCode.TooManyRequests, HttpStatusCode.OK);
 retryHandler.RetryAfterSeconds = 0;
@@ -594,10 +658,13 @@ sealed class FixedJsonHandler(string json) : HttpMessageHandler
 sealed class CaptureHandler : HttpMessageHandler
 {
     public List<string> Paths { get; } = []; public List<string> UserAgents { get; } = [];
+    public List<bool> HasAuthorization { get; } = []; public List<bool> HasTimestamp { get; } = [];
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         Paths.Add($"{request.Method.Method} {request.RequestUri!.PathAndQuery}");
         UserAgents.Add(request.Headers.UserAgent.ToString());
+        HasAuthorization.Add(request.Headers.Contains("Authorization"));
+        HasTimestamp.Add(request.Headers.Contains("X-Request-Timestamp"));
         var path = request.RequestUri.AbsolutePath;
         var body = path switch
         {

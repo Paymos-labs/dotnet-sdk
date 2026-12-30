@@ -17,7 +17,8 @@ internal static class DiscoveryAndPayoutControlsTests
             ("withdrawal estimate serializes optional fields and blockers", () => WithdrawalEstimateAsync(vectors)),
             ("create withdrawal serializes optional max_fee", () => CreateWithdrawalMaxFeeAsync(vectors)),
             ("withdrawal list decodes optional tx_hash and explorer_url", WithdrawalListChainFieldsAsync),
-            ("problem details decodes fee and idempotency extensions", () => ProblemDetailsExtensionsAsync(vectors))
+            ("problem details decodes fee and idempotency extensions", () => ProblemDetailsExtensionsAsync(vectors)),
+            ("base URI enforces canonical origin and rejects userinfo, path, query, fragment, and percent", () => { BaseUriValidation(); return Task.CompletedTask; })
         };
         var failed = 0;
         foreach (var (name, run) in cases)
@@ -482,8 +483,98 @@ internal static class DiscoveryAndPayoutControlsTests
         handler.Complete(3);
     }
 
+    private static void BaseUriValidation()
+    {
+        var validUris = new[]
+        {
+            "https://api.paymos.io",
+            "https://api.paymos.io/",
+            "https://sandbox.paymos.io:8443/",
+            "http://localhost:8080",
+            "http://localhost:8080/",
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:8080/",
+            "http://[::1]:8080",
+            "http://[::1]:8080/"
+        };
+        foreach (var raw in validUris)
+        {
+            using var client = new PaymosClient("pk_test_key", "sk_test_secret", baseUri: new Uri(raw, UriKind.Absolute));
+            Equal(typeof(PaymosClient), client.GetType());
+        }
+
+        Throws<ArgumentException>(() =>
+        {
+            using var _ = new PaymosClient("pk_test_key", "sk_test_secret", baseUri: new Uri("/relative", UriKind.Relative));
+        });
+
+        var invalidUris = new[]
+        {
+            "http://api.paymos.io",
+            "http://example.com:8080",
+            "http://loopback:8080",
+            "ftp://api.paymos.io",
+            "file:///etc/passwd",
+            "https://api.paymos.io/v1",
+            "https://api.paymos.io/proxy",
+            "https://api.paymos.io//",
+            "https://api.paymos.io///",
+            "http://127.0.0.1:8080/v1",
+            "http://127.0.0.1:8080///",
+            "https://api.paymos.io/.",
+            "https://api.paymos.io/a/..",
+            "https://api.paymos.io?foo=bar",
+            "https://api.paymos.io/?foo=bar",
+            "https://api.paymos.io?",
+            "https://api.paymos.io#frag",
+            "https://api.paymos.io/#frag",
+            "https://api.paymos.io#",
+            "https://user:pass@api.paymos.io",
+            "https://user@api.paymos.io",
+            "https://:pass@api.paymos.io",
+            "https://@api.paymos.io",
+            "http://user:pass@127.0.0.1:8080",
+            "https://user%40evil@api.paymos.io",
+            "https://api.paymos.io/%2e"
+        };
+        foreach (var raw in invalidUris)
+        {
+            var candidate = new Uri(raw, UriKind.Absolute);
+            Throws<ArgumentException>(() =>
+            {
+                using var _ = new PaymosClient("pk_test_key", "sk_test_secret", baseUri: candidate);
+            });
+        }
+
+        foreach (var pctRaw in new[]
+        {
+            "https://api.paymos.io\\v1",
+            "https://%6c%6f%63%61%6c%68%6f%73%74",
+            "http://%6c%6f%63%61%6c%68%6f%73%74:8080",
+            "https://api.paymos.io%2e",
+            "http://[::1%25eth0]:8080",
+            "http://[::1%251]:8080"
+        })
+        {
+            if (Uri.TryCreate(pctRaw, UriKind.Absolute, out var pctUri))
+            {
+                Throws<ArgumentException>(() =>
+                {
+                    using var _ = new PaymosClient("pk_test_key", "sk_test_secret", baseUri: pctUri);
+                });
+            }
+        }
+    }
+
     private static PaymosClient Client(HttpClient http) =>
         new("pk_test_key", "sk_test_secret", http, timeProvider: new FixedTime(), maxRetries: 0, baseDelay: TimeSpan.Zero);
+
+    private static T Throws<T>(Action action) where T : Exception
+    {
+        try { action(); }
+        catch (T error) { return error; }
+        throw new Exception($"Expected {typeof(T).Name}.");
+    }
 
     private static async Task<T> ThrowsAsync<T>(Func<Task> action) where T : Exception
     {
